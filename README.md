@@ -1,6 +1,6 @@
 # Blackwall
 
-**A coding harness and workstation for agents you do not fully trust.**
+**A coding harness and workstation for higher risk/security work.**
 
 ![A run in Blackwall: what the agent says and tries on the left, the wall in the middle, what really changed and what is proven on the right](docs/images/run.jpg)
 
