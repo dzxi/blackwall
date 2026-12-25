@@ -1,0 +1,21 @@
+{
+  "name": "blackwall",
+  "version": "0.3.0",
+  "description": "A coding harness and workstation that proves work, undoes anything and enforces your rules.",
+  "license": "MIT",
+  "keywords": ["coding-agent", "ai", "cli", "claude-code", "codex", "security", "bug-bounty", "developer-tools"],
+  "type": "module",
+  "private": true,
+  "engines": { "node": ">=24" },
+  "bin": { "blackwall": "bin/blackwall.mjs" },
+  "files": ["bin", "src", "ui", "docs", "examples", "CHANGELOG.md", "DESIGN.md", "SECURITY.md"],
+  "scripts": {
+    "start": "node bin/blackwall.mjs",
+    "demo": "node bin/blackwall.mjs demo",
+    "test": "node --test --test-concurrency=2 \"test/*.test.ts\"",
+    "typecheck": "tsc --noEmit",
+    "docs": "node -e \"import('./src/commands.ts').then((m) => require('fs').writeFileSync('docs/COMMANDS.md', m.matrix()))\""
+  },
+  "dependencies": { "@anthropic-ai/sdk": "^1.25.0" },
+  "devDependencies": { "@types/node": "^26.6.12", "typescript": "^7.1.2" }
+}

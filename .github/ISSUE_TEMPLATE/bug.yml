@@ -1,0 +1,29 @@
+name: Something is wrong
+description: Blackwall did something it should not, or did not do what it says
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Found a way around the wall, the token or the undo? That is a security problem: please report it privately, see SECURITY.md.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: how
+    attributes:
+      label: How can it be repeated?
+      description: The command or the clicks. `blackwall demo` needs no account, so a way that works there is the best.
+    validations:
+      required: true
+  - type: textarea
+    id: doctor
+    attributes:
+      label: What does `blackwall doctor` print?
+      description: It names folders on your computer. Take out what you do not want to show.
+      render: text
+    validations:
+      required: true

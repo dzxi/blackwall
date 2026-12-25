@@ -1,0 +1,20 @@
+name: The wall asked or refused for nothing
+description: An everyday command that was held or stopped without a good reason
+labels: [wall]
+body:
+  - type: input
+    id: command
+    attributes:
+      label: The command
+    validations:
+      required: true
+  - type: input
+    id: reason
+    attributes:
+      label: The reason Blackwall gave
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: Why it is harmless

@@ -1,0 +1,14 @@
+{
+  "checks": [
+    {
+      "name": "test",
+      "command": "npm test"
+    },
+    {
+      "name": "typecheck",
+      "command": "npm run typecheck"
+    }
+  ],
+  "rules": [],
+  "protected": []
+}

@@ -1,0 +1,9 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.1.0/plugin.schema.json",
+  "name": "house-keeper",
+  "version": "1.0.0",
+  "displayName": "House keeper",
+  "description": "Example plugin. Keeps agents out of generated files, and gives them a notebook that survives between runs.",
+  "license": "MIT",
+  "keywords": ["example", "notes", "guard"]
+}
