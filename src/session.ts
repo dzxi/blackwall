@@ -52,7 +52,7 @@ export function lineOf(e: TraceEvent, ink: (tone: Tone, text: string) => string 
   const pad = '       ';
   switch (e.type) {
     case 'text': return `\n${prose(clean(d.text), ink)}\n`;
-    case 'tool': return `${ink('dim', `  ${String(e.step).padStart(3)}  `)}${ink(d.effect === 'read' ? 'dim' : 'ash', clean(d.label))}`;
+    case 'tool': return `${ink('dim', `  ${String(e.step).padStart(2, '0')}  `)}${ink(d.effect === 'read' ? 'cold' : 'ember', clean(d.label))}`;
     case 'gate': return d.verdict === 'deny' ? ink('hot', `${pad}stopped: ${clean(d.reason)}`) : d.verdict === 'late' ? ink('hot', `${pad}happened without asking: ${clean(d.reason)}`) : undefined;
     case 'snapshot': return d.by === 'agent' && d.changes.length ? ink('cold', d.changes.slice(0, 8).map((c: any) => `${pad}${c.kind === 'add' ? '+' : c.kind === 'delete' ? '-' : '~'} ${clean(c.path)}`).join('\n') + (d.changes.length > 8 ? `\n${pad}and ${d.changes.length - 8} more` : '')) : undefined;
     case 'violation': return ink('hot', `${pad}breaks "${clean(d.rule)}" at ${clean(d.path)}${d.line ? `:${d.line}` : ''}`);
@@ -75,7 +75,6 @@ function prose(text: string, ink: (tone: Tone, text: string) => string): string 
   }).join('\n');
 }
 
-const LOOKS = ['<( | )>', '<( | )>', '<(|  )>', '<( | )>', '<(  |)>', '<( | )>', '<(---)>', '<( | )>'];
 
 // ---------- the conversation ----------
 
@@ -103,7 +102,7 @@ export async function chat(o: Chat): Promise<void> {
   let busy = false; // a command is on its way
   const eye = new TerminalEye();
   let drawn = false;
-  let paused = false;
+  let paused = true;
   const seen = new Map<string, number>();
   const held = new Map<string, TraceEvent[]>(); // events that came while older ones were being read
   const gone = new AbortController();
@@ -114,13 +113,15 @@ export async function chat(o: Chat): Promise<void> {
   emitKeypressEvents(keys);
   const typing = new PassThrough();
   const rl = createInterface({ input: typing, output: out, terminal: true, historySize: 200, prompt: '' });
-  /** The wall on its side: the agent's red, the slit, your blue. */
+  const bar = (n: number) => (ability.blocks ? '─' : '-').repeat(Math.max(0, n));
+  const plain = (text: string) => clean(text).replace(/\s+/g, ' ').trim();
   const rule = () => {
     const cols = out.columns || 80;
-    const half = Math.floor((cols - 2) / 2);
-    return `${ink('hot', '\u2500'.repeat(half))}${ink('frost', '\u2542')}${ink('ice', '\u2500'.repeat(cols - 2 - half))}`;
+    const label = ' YOU ';
+    return cols < 14 ? ink('ice', bar(cols - 1)) :
+      ink('ice', bar(2) + label) + ink('dim', bar(cols - label.length - 3));
   };
-  const mark = () => `${(run ? run.turbo : session.turbo) ? ink('hot', 'TURBO ') : ''}${ink(run && isActive(run) ? 'hot' : 'ice', '> ')}`;
+  const mark = () => `${(run ? run.turbo : session.turbo) ? ink('hot', 'TURBO ') : ''}${ink('ice', '> ')}`;
   const setPrompt = () => rl.setPrompt(more ? ink('dim', '. ') : `${rule()}\n${mark()}`);
   /** Shift+Tab. What is typed stays where it is. */
   const turbo = async () => {
@@ -160,40 +161,93 @@ export async function chat(o: Chat): Promise<void> {
 
   // ---------- the Eye above the chat ----------
 
-  // Nine rows of Eye and a line under it. The terminal scrolls only what is below them.
-  // shortcut: what scrolls out of such a region is not kept in scrollback; the page and /export have all of it.
+  // Only the conversation scrolls while the animated header is visible.
   const EYE_ROWS = 10;
-  let top = 0; // rows held by the Eye; 0 when the window is too small or nothing moves
-  let foot = 0; // rows from the first row of the input down to the foot of the window
-  const toFoot = () => `\x1b[${out.rows || 24};1H`;
+  let top = 0;
   const fits = () => (o.motion && (out.columns || 80) >= 76 && (out.rows || 24) >= 22 ? EYE_ROWS : 0);
-  /** Setting the region moves the cursor, so it is saved around it. */
   const margins = () => `\x1b7${top ? `\x1b[${top + 1};${out.rows}r` : '\x1b[r'}\x1b8`;
-  /** Moves what is on the screen into the scrollback and starts the chat below the Eye. */
-  function pin(): void {
-    top = fits();
-    out.write(`\r${'\n'.repeat(out.rows || 24)}${top ? `\x1b[${top + 1};${out.rows}r` : ''}${toFoot()}`);
-    foot = 0;
+  const startRow = () => `\x1b[${top + 1};1H`;
+
+  function workspace(cols: number, full: boolean): string[] {
+    const engine = state.engines.find((e: { id: string }) => e.id === (run?.engineId ?? session.engineId ?? state.defaultEngine));
+    const project = state.projects?.find((p: { id: string }) => p.id === session.projectId);
+    const root = project?.root ?? (session.projectId === initialProject ? o.root : undefined);
+    const model = [engine?.label ?? session.engineId ?? '/doctor to set up an engine', run?.model ?? session.model ?? engine?.model, run?.effort ?? session.effort ?? engine?.effort].filter(Boolean).join('  /  ');
+    const mode = [run?.readOnly ? 'Read only' : (run?.cell ?? session.cell) ? 'Separate copy' : 'In place', (run?.turbo ?? session.turbo) ? 'Turbo' : 'Ask before risky actions', focus && 'Focus'].filter(Boolean).join('  /  ');
+    const today = state.today;
+    const usage = `${short(today.tokens ?? 0)} tokens${today.usd ? `  /  $${today.usd.toFixed(2)}${today.partial ? '+' : ''}` : ''}`;
+    const size = Math.max(1, cols - (full ? 38 : 3));
+    const field = (key: string, value: string) => ink('cold', key.padEnd(10)) + ink('frost', fit(plain(value), Math.max(1, size - 10)));
+    const title = ink('hot', fit(`BLACKWALL ${plain(state.version)}`, size));
+    if (!full) return [title, ink('ice', fit(plain(root ?? '/cd <folder>'), size)), ink('cold', fit(plain(model), size)), ink('dim', bar(cols - 1))];
+    const facts = [
+      '', title, '',
+      field('Project', root ?? 'Pick a folder with /cd'),
+      field('Engine', model),
+      field('Mode', mode),
+      run ? field('Run', run.title) : field('Today', usage),
+      '',
+    ];
+    const edge = ink('dim', ability.blocks ? '│' : '|');
+    const border = (left: string, right: string) => ink('dim', (ability.blocks ? left : '+') + bar(cols - 3) + (ability.blocks ? right : '+'));
+    const rows = eyeLines(eye, 28, 8, ability.depth).map((line, i) =>
+      `${edge} ${line}  ${edge}  ${facts[i]}${' '.repeat(Math.max(0, size - width(facts[i])))} ${edge}`);
+    return [border('╭', '╮'), ...rows, border('╰', '╯')];
   }
+
   function paintEye(cols: number): string {
     if (!top) return '';
-    const indent = ' '.repeat(Math.max(0, Math.floor((cols - 28) / 2)));
-    const rows = eyeLines(eye, 28, top - 1, ability.depth).map((line) => `\x1b[2K${indent}${line}`);
-    return `\x1b7\x1b[H${[...rows, `\x1b[2K${rule()}`].join('\r\n')}\x1b8`;
+    return `\x1b7\x1b[H${workspace(cols, true).map((line) => '\x1b[2K' + line).join('\r\n')}\x1b8`;
+  }
+
+  function welcome(): void {
+    const cols = out.columns || 80;
+    const height = out.rows || 24;
+    const lines = top ? [] : workspace(cols, cols >= 76 && height >= 22);
+    const recent: Run[] = state.runs.filter((r: Run) => session.projectId && r.projectId === session.projectId);
+    const limit = height - top - lines.length - 7 - (o.page ? Math.ceil(o.page.length / cols) + 1 : 0);
+    if (!session.runId && cols >= 42 && limit >= 4) {
+      const pair = cols >= 76;
+      const split = pair ? Math.floor(cols * 0.47) : 0;
+      const actions = [['/plan', 'Plan a change'], ['/diff', 'Inspect changes'], ['/resume', 'Open a conversation']];
+      const keys = [['@', 'Mention a file'], ['Tab', 'Complete a command'], ['Up', 'Recall a message']];
+      lines.push('', ink('ember', '  WORKSPACE'.padEnd(split) + (pair ? recent.length ? 'RECENT RUNS' : 'SHORTCUTS' : '')));
+      for (const [i, [cmd, label]] of actions.slice(0, limit - 2).entries()) {
+        const left = ink('ice', '  ' + cmd.padEnd(10)) + ink('cold', label);
+        if (!pair) {
+          lines.push(left);
+          continue;
+        }
+        const r = recent[i];
+        const right = r ? ink('cold', plain(r.state).padEnd(10)) + fit(plain(r.title), cols - split - 11) :
+          recent.length ? '' : ink('ice', keys[i][0].padEnd(10)) + ink('cold', keys[i][1]);
+        lines.push(left + ' '.repeat(split - width(left)) + right);
+      }
+    }
+    if (o.page) lines.push(ink('cold', '  Browser link'), ink('ice', o.page));
+    if (lines.length) out.write(lines.join('\n') + '\n\n');
   }
 
   function below(cols: number): string[] {
     const lines: string[] = [];
     const ask = question();
     const room = Math.max(3, (out.rows || 24) - 8 - top);
-    lines.push(rule());
+    lines.push(ink(ask ? 'hot' : 'dim', bar(cols - 1)));
     if (ask) {
       const gate = ask.kind === 'gate';
-      lines.push(ink('hot', '| ') + ink('frost', fit(gate ? `The agent wants to: ${clean(ask.label ?? '')}` : clean(ask.text).split('\n')[0], cols - 3)));
-      if (gate) lines.push(ink('hot', '| ') + fit(clean(ask.text), cols - 3));
-      else for (const [i, x] of (ask.options ?? []).entries()) lines.push(ink('hot', '| ') + fit(`${i + 1}  ${clean(x)}`, cols - 3));
-      const grant = ask.judgement?.grant && clean(ask.judgement.grant.pattern);
-      lines.push(ink('hot', '| ') + ink('dim', fit(!gate ? 'Type your answer, or a number.' : ask.judgement?.effect === 'destructive' ? 'This can destroy something. Type yes and Enter to let it through once, or n for no.' : `y once${grant ? `   r in this run   p always in this project (${grant})` : ''}   n no   or type what to do instead`, cols - 3)));
+      const row = (tone: Tone, text: string) => lines.push(ink('hot', '| ') + ink(tone, fit(plain(text), Math.max(1, cols - 3))));
+      if (gate) {
+        const destructive = ask.judgement?.effect === 'destructive';
+        row('ember', destructive ? 'DESTRUCTIVE ACTION' : 'APPROVAL REQUIRED');
+        row('frost', ask.label ?? '');
+        row('cold', ask.text);
+        row('ice', destructive ? 'Type yes + Enter to allow once, or n to deny' : 'y allow once    n deny    or type instructions');
+        if (!destructive && ask.judgement?.grant) row('cold', `r allow this run    p always allow in project (${ask.judgement.grant.pattern})`);
+      } else {
+        row('frost', ask.text);
+        for (const [i, x] of (ask.options ?? []).entries()) row('cold', `${i + 1}  ${x}`);
+        row('ice', ask.options?.length ? 'Type your answer or a number' : 'Type your answer');
+      }
       return lines;
     }
     const menu = menuNow();
@@ -204,10 +258,11 @@ export async function chat(o: Chat): Promise<void> {
       const wide = Math.min(Math.max(...menu.slice(from, from + show).map((m) => width(m.text))), Math.floor(cols * 0.45));
       for (const [i, m] of menu.slice(from, from + show).entries()) {
         const on = i + from === sel;
-        const name = fit(clean(m.text), wide);
-        lines.push(`${on ? ink('hot', '| ') : '  '}${ink(on ? 'frost' : 'cold', name)}${' '.repeat(Math.max(0, wide - width(name)))}  ${ink('dim', fit(clean(m.about).replace(/\s+/g, ' '), Math.max(4, cols - wide - 6)))}`);
+        const name = fit(plain(m.text), wide);
+        const item = `${on ? '> ' : '  '}${name.padEnd(name.length + wide - width(name))}  ${plain(m.about)}`;
+        lines.push(ink(on ? 'ice' : 'cold', fit(item, Math.max(1, cols - 1))));
       }
-      if (menu.length > show) lines.push(ink('dim', `  ${sel + 1} of ${menu.length}`));
+      lines.push(ink('cold', fit(`  ${sel + 1}/${menu.length}    Up/Down select    Tab complete    Esc close`, cols - 1)));
       return lines;
     }
     if (rl.line.startsWith('/') && rl.line.includes(' ')) {
@@ -218,12 +273,20 @@ export async function chat(o: Chat): Promise<void> {
       const written = clean(tail).trimEnd().split('\n').at(-1) ?? '';
       // What the agent is writing goes above the rule.
       if (written) lines.unshift(ink('dim', fit(`  ${written.slice(-(cols - 4))}`, cols - 1)));
-      const top = Math.max(1, ...rate);
-      const eye = o.motion ? LOOKS[Math.floor(Date.now() / 420) % LOOKS.length] : LOOKS[0];
-      const facts = [run.engineId, doing || run.state, `step ${run.step}`, spent.tokens ? `${short(spent.tokens)} tokens` : '', spent.usd ? `$${spent.usd.toFixed(3)}${spent.partial ? '+' : ''}` : '', clock(Date.now() - turnBegan), ].filter(Boolean).join('  ');
-      const graph = rate.map((v) => spark[v ? Math.max(1, Math.round((v / top) * (spark.length - 1))) : 0]).join('');
-      lines.push(`${top ? '' : ink('hot', eye) + ' '}${ink('ash', fit(facts, Math.max(10, cols - 36)))}  ${ink('ember', cols > 70 ? graph : '')}`);
-    } else lines.push(ink('dim', fit(`  ${busy ? 'one moment' : `${session.runId ? 'Goes on in this conversation.' : 'Say what should be done.'}  / for commands${Date.now() - leaving < 3000 ? '   Ctrl+C again to leave' : ''}`}`, cols - 1)));
+      const peak = Math.max(1, ...rate);
+      const graph = cols >= 90 && rate.some(Boolean) ? rate.map((v) => spark[v ? Math.max(1, Math.round((v / peak) * (spark.length - 1))) : 0]).join('') : '';
+      const facts = [clock(Date.now() - turnBegan), `step ${run.step}`, spent.tokens && `${short(spent.tokens)} tokens`, spent.usd && `$${spent.usd.toFixed(3)}${spent.partial ? '+' : ''}`, plain(doing || run.state)].filter(Boolean).join('  /  ');
+      const label = fit(`  ${facts}`, Math.max(1, cols - graph.length - 2));
+      lines.push(ink('ember', label) + ink('hot', graph ? ' '.repeat(cols - width(label) - graph.length - 1) + graph : ''));
+    }
+    const hint = Date.now() - leaving < 3000 ? 'Ctrl+C again to leave' : busy ? 'Sending...' :
+      run && isActive(run) ? 'Ctrl+C stop    Enter send' : rl.line || more ? 'Enter send    \\ continue on next line' :
+      session.runId ? 'Enter follow up    /diff changes    /proof checks' : cols < 65 ? '/ commands    @ files' : '/ commands    @ files    Up history';
+    const engine = plain(run?.model || session.model || run?.engineId || session.engineId || state.defaultEngine || '');
+    const status = [focus && 'Focus', run?.state || (session.runId ? 'Resume' : 'Ready'), engine].filter(Boolean).join('  /  ');
+    const space = cols - width(status) - width(hint) - 5;
+    lines.push(space >= 2 ? ink('ice', '  ' + status) + ' '.repeat(space) + ink('cold', hint) :
+      ink('cold', fit('  ' + hint, Math.max(1, cols - 1))));
     return lines;
   }
 
@@ -232,11 +295,7 @@ export async function chat(o: Chat): Promise<void> {
     const { cols, cur, rows, end } = place();
     const lines = below(cols);
     const down = rows - cur.rows;
-    // What was drawn below got shorter: bring the chat down, so the input stays at the foot.
-    const need = rows + 1 + lines.length;
-    const gap = foot - need;
-    foot = need;
-    out.write(`\x1b[?2026h\x1b[?25l${paintEye(cols)}${gap > 0 ? `\x1b[${gap}T\x1b[${gap}B` : ''}${down ? `\x1b[${down}B` : ''}\x1b[${end + 1}G\x1b[J${lines.map((l) => `\r\n${l}`).join('')}${lines.length + down ? `\x1b[${lines.length + down}A` : ''}\x1b[${cur.cols + 1}G\x1b[?25h\x1b[?2026l`);
+    out.write(`\x1b[?2026h\x1b[?25l${paintEye(cols)}${down ? `\x1b[${down}B` : ''}\x1b[${end + 1}G\x1b[J${lines.map((l) => `\r\n${l}`).join('')}${lines.length + down ? `\x1b[${lines.length + down}A` : ''}\x1b[${cur.cols + 1}G\x1b[?25h\x1b[?2026l`);
     drawn = true;
   }
   function clearBelow(): void {
@@ -248,14 +307,18 @@ export async function chat(o: Chat): Promise<void> {
   /** Puts text above the line that is being typed. */
   function print(text: string): void {
     if (gone.signal.aborted) return;
-    const { cur, cols } = place();
-    foot = Math.max(0, foot - text.split('\n').reduce((n, line) => n + Math.max(1, Math.ceil(width(line) / cols)), 0));
+    const { cur } = place();
     // Node moves up by the rows it drew before, so they are given back to it.
     out.write(`${cur.rows ? `\x1b[${cur.rows}A` : ''}\r\x1b[J${text}\n${'\n'.repeat(cur.rows)}`);
     drawn = false;
     setPrompt();
     rl.prompt(true);
     render();
+  }
+
+  function message(e: TraceEvent): string | undefined {
+    if (e.type !== 'text') return lineOf(e, ink);
+    return `\n${ink('hot', '  BLACKWALL')}\n${prose(clean(e.data.text), ink).replace(/^/gm, '  ')}\n`;
   }
 
   // ---------- following runs ----------
@@ -296,7 +359,7 @@ export async function chat(o: Chat): Promise<void> {
     if (e.type === 'text') tail = '';
     if (beside) return void (e.type === 'text' && print(ink('cold', `\n  Beside the conversation:\n${clean(e.data.text).replace(/^/gm, '  ')}\n`)));
     if (focus && !['text', 'receipt', 'tamper', 'violation'].includes(e.type)) return;
-    const line = lineOf(e, ink);
+    const line = message(e);
     if (line !== undefined) print(line);
   }
 
@@ -378,7 +441,7 @@ export async function chat(o: Chat): Promise<void> {
   async function showEnd(id: string): Promise<void> {
     const events: TraceEvent[] = await api('GET', `/api/runs/${id}/events?last=200`);
     const said = events.filter((e) => e.type === 'text' || (e.type === 'prompt' && e.data.source === 'you')).slice(-4);
-    for (const e of said) print(e.type === 'prompt' ? ink('ice', `> ${clean(e.data.text).slice(0, 600)}`) : lineOf(e, ink)!);
+    for (const e of said) print(e.type === 'prompt' ? ink('ice', `> ${clean(e.data.text).slice(0, 600)}`) : message(e)!);
     seen.set(id, events.at(-1)?.seq ?? 0);
   }
 
@@ -387,12 +450,12 @@ export async function chat(o: Chat): Promise<void> {
       case 'exit': return tryLeave();
       case 'focus': focus = !focus; return print(ink('dim', focus ? '  Only answers and proof from now on. /focus shows everything again.' : '  Every step shows again.'));
       case 'clear':
+        leaving = 0;
         if (run) seen.delete(run.id);
         run = undefined;
         asks = asks.filter((ask) => asides.has(ask.runId));
         drawn = false;
-        out.write(`\x1b[2J\x1b[3J${toFoot()}`);
-        foot = 0;
+        out.write(`\x1b[2J\x1b[3J${startRow()}`);
         return;
       case 'background':
         if (run) print(ink('dim', '-'.repeat(Math.min(60, (out.columns || 80) - 1))));
@@ -466,8 +529,7 @@ export async function chat(o: Chat): Promise<void> {
       return;
     } else if (key.ctrl && key.name === 'l') {
       // Readline would clear from the first row, which is the Eye's.
-      out.write(`\x1b[${top + 1};1H\x1b[J${toFoot()}`);
-      foot = 0;
+      out.write(`${startRow()}\x1b[J`);
       drawn = false;
       rl.prompt(true);
     } else if (key.name === 'tab' && key.shift) {
@@ -490,7 +552,6 @@ export async function chat(o: Chat): Promise<void> {
       }
       rl.write(null, { ctrl: true, name: 'e' });
       clearBelow();
-      foot = Math.max(0, foot - place().rows - 1);
       typing.write('\r');
       sel = 0;
     } else {
@@ -552,14 +613,19 @@ export async function chat(o: Chat): Promise<void> {
   if (o.root && !session.projectId) session.projectId = (await api('POST', '/api/projects', { root: o.root })).project.id;
   await refresh();
   const state = await api('GET', '/api/state');
+  const initialProject = session.projectId;
   asks = state.asks.filter((a: Ask) => a.runId === session.runId).map((a: Ask) => ({ ...a, since: 0 }));
   keys.on('keypress', onKey);
   rl.on('line', (line) => void submit(line).catch((e) => print(ink('ember', clean((e as Error).message)))));
   const onSize = () => {
     const { cur } = place();
+    const previous = top;
     top = fits();
-    out.write(`${cur.rows ? `\x1b[${cur.rows}A` : ''}\r\x1b[J${margins()}${toFoot()}`);
-    foot = 0;
+    out.write(`${cur.rows ? `\x1b[${cur.rows}A` : ''}\r\x1b[J${margins()}`);
+    if (previous !== top) {
+      if (top) out.write(`\x1b7\x1b[r\x1b[H\x1b[${top}L\x1b[${top + 1};${out.rows}r\x1b8\x1b[${top}B`);
+      else out.write(`\x1b7\x1b[H\x1b[${previous}M\x1b8\x1b[${previous}A`);
+    }
     drawn = false;
     setPrompt();
     rl.prompt(true);
@@ -568,9 +634,12 @@ export async function chat(o: Chat): Promise<void> {
   out.on('resize', onSize);
   process.on('exit', restore);
   listenToKeys();
+  paused = false;
   eye.open = 1;
-  pin();
-  greet(o, state, ink, eye);
+  top = fits();
+  out.write(`\r${'\n'.repeat(out.rows || 24)}${top ? margins() : ''}${startRow()}`);
+  if (top) out.write(paintEye(out.columns || 80));
+  welcome();
   setPrompt();
   rl.prompt();
   if (session.runId) (run = (await api('GET', `/api/runs/${session.runId}`)).run), await showEnd(session.runId), watch();
@@ -591,27 +660,6 @@ export async function chat(o: Chat): Promise<void> {
   await stream;
 }
 
-function greet(o: Chat, state: any, ink: (tone: Tone, text: string) => string, face: TerminalEye): void {
-  const cols = o.out.columns || 80;
-  const still = !o.motion && cols >= 76;
-  const engine = state.engines.find((e: any) => e.id === (o.session?.engineId ?? state.defaultEngine));
-  const working = state.runs.filter(isActive).length;
-  const facts = [
-    ink('frost', `BLACKWALL ${state.version}`),
-    '',
-    `${ink('dim', 'project  ')}${o.root ? fit(clean(o.root), cols - (still ? 42 : 11)) : 'none, pick one with /cd <folder>'}`,
-    `${ink('dim', 'engine   ')}${engine ? fit(clean(engine.label), cols - (still ? 42 : 11)) : ink('ember', 'none found, see /doctor')}`,
-    `${ink('dim', 'today    ')}${state.today.calls ? `${short(state.today.tokens)} tokens${state.today.usd ? `, $${state.today.usd.toFixed(2)}` : ''}` : 'nothing spent'}${working ? `, ${working} working` : ''}`,
-    `${ink('dim', 'page     ')}${o.page ? 'open the link below when you want' : 'run blackwall in another tab'}`,
-  ];
-  const eye = still ? eyeLines(face, 28, 9, o.ability.depth) : [];
-  const rows = Math.max(eye.length, facts.length);
-  const at = Math.floor((eye.length - facts.length) / 2);
-  const lines = Array.from({ length: eye.length ? rows : facts.length }, (_, i) => ` ${eye.length ? `${eye[i]}   ` : ''}${facts[eye.length ? i - at : i] ?? ''}`);
-  lines.push('');
-  if (o.page) lines.push(ink('dim', o.page), '');
-  o.out.write(`\n${lines.join('\n')}\n`);
-}
 
 function toClipboard(text: string, out: NodeJS.WriteStream): Promise<boolean> {
   if (process.platform !== 'win32' && process.platform !== 'darwin') return Promise.resolve(out.write(`\x1b]52;c;${Buffer.from(text).toString('base64')}\x07`) || true);

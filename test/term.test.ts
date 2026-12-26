@@ -206,10 +206,10 @@ test('the conversation: Enter sends, a question waits for a real answer, Ctrl+C 
   assert.equal(calls.at(-1)![1].line, 'one\ntwo');
   term.input.write('/clear\r');
   await term.wait(30);
-  const erase = '\x1b[2J\x1b[3J\x1b[30;1H'; // the chat starts over at the foot of the window
+  const erase = '\x1b[2J\x1b[3J\x1b[1;1H';
   assert.ok(term.text().indexOf(erase) > term.text().indexOf('npm test'));
   const freshScreen = term.text().split(erase).at(-1)!;
-  assert.match(freshScreen, /A new conversation\.[\s\S]*Say what should be done/);
+  assert.match(freshScreen, /A new conversation\.[\s\S]*Ready[\s\S]*@ files/);
   const beforeResume = term.text().length;
   term.input.write('/resume R1\r');
   await term.wait(30);
@@ -272,6 +272,34 @@ test('the Eye gives the terminal back and hands on what was typed', async (t) =>
   assert.deepEqual([term.input.listenerCount('data')], [0]);
 });
 
+test('workspace shows only this project’s runs and fits narrow terminals', async (t) => {
+  const term = terminal(t);
+  const client = {
+    async api(_method: string, path: string) {
+      if (path !== '/api/state') return [];
+      return {
+        engines: [{ id: 'e', label: 'Local' }], defaultEngine: 'e', version: '9', asks: [], today: { tokens: 2400 },
+        runs: [{ projectId: 'p', title: 'Update\nsearch', state: 'done' }, { projectId: 'other', title: 'Unrelated', state: 'done' }],
+      };
+    },
+    async listen() {},
+  };
+  for (const cols of [100, 54]) {
+    term.out.columns = cols;
+    const start = term.text().length;
+    const done = chat({ client, own: false, session: { projectId: 'p' }, root: '/app', input: term.input, out: term.out, ability, motion: false, mouse: false });
+    await term.wait(30);
+    const output = clean(term.text().slice(start));
+    term.input.write('\x04');
+    await done;
+    assert.match(output, /Local/);
+    assert.doesNotMatch(output, /Unrelated/);
+    assert.ok(output.split('\n').every((line) => width(line) < cols));
+    if (cols === 100) assert.match(output, /RECENT RUNS[\s\S]*Update search/);
+    else assert.match(output, /Ready[\s\S]*@ files/);
+  }
+});
+
 test('the prompt shows a single Eye that keeps animating after a message', async (t) => {
   const term = terminal(t);
   term.out.columns = 80;
@@ -298,7 +326,10 @@ test('the prompt shows a single Eye that keeps animating after a message', async
   const after = term.text();
   term.input.write('/exit\r');
   await done;
-  assert.match(greeting, /^BLACKWALL 9/);
+  assert.match(greeting, /BLACKWALL 9/);
+  assert.match(greeting, /WORKSPACE +SHORTCUTS/);
+  const header = term.text().split('\x1b7\x1b[H')[1].split('\x1b8')[0].split('\r\n');
+  assert.deepEqual(header.map(width), Array(10).fill(79));
   assert.equal(greeting.match(/\blink\b/g)?.length, 1);
   assert.ok(after.length > before.length + 100, 'the Eye continues drawing after the message');
   // Above the chat: only the rows below it scroll, it is painted from the first row, and the region is given back.
